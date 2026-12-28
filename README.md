@@ -11,6 +11,7 @@ modules so the storage layer can be swapped for a database later.
 | `models.py` | Dataclasses `Book`, `Copy`, and `Loan` |
 | `store.py` | Dict-backed `BookRepository` and `LoanRepository` |
 | `library_service.py` | `LibraryService` business rules and domain errors |
+| `demo.py` | Runnable walkthrough of checkout, return, and error paths |
 | `tests/test_library_service.py` | Unit tests for checkout, return, and overdue logic |
 
 ## Domain rules
@@ -37,6 +38,12 @@ pytest -v
 ```
 
 All 10 tests should pass with no warnings.
+
+Run the demo:
+
+```bash
+python demo.py
+```
 
 ## Quick usage
 
