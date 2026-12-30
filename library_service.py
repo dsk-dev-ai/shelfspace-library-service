@@ -2,10 +2,28 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from models import Copy, Loan
+from models import Book, Copy, Loan
 from store import BookRepository, LoanRepository
 
 LOAN_PERIOD_DAYS = 14
+SEARCH_RESULT_LIMIT = 10
+
+
+def score_book(book: Book, query: str) -> int:
+    normalized = query.strip().casefold()
+    if not normalized:
+        return 0
+
+    title = book.title.casefold()
+    author = book.author.casefold()
+    score = 0
+    if title == normalized:
+        score += 10
+    elif normalized in title:
+        score += 5
+    if normalized in author:
+        score += 3
+    return score
 
 
 class LibraryError(Exception):
@@ -52,10 +70,33 @@ class LibraryService:
         )
         return self._loans.add(loan)
 
-    def return_copy(self, loan_id: str) -> Loan:
+    def get_loan(self, loan_id: str) -> Loan:
         loan = self._loans.get(loan_id)
         if loan is None:
             raise LoanNotFoundError(f"Loan {loan_id} not found")
+        return loan
+
+    def list_books(self) -> list[Book]:
+        return self._books.list()
+
+    def available_copy_count(self, isbn: str) -> int:
+        return sum(
+            1
+            for copy in self._books.list_copies()
+            if copy.book.isbn == isbn and copy.is_available
+        )
+
+    def search_books(self, query: str, limit: int = SEARCH_RESULT_LIMIT) -> list[Book]:
+        scored = [
+            (score_book(book, query), book)
+            for book in self._books.list()
+        ]
+        matches = [item for item in scored if item[0] > 0]
+        matches.sort(key=lambda item: item[0], reverse=True)
+        return [book for _, book in matches[:limit]]
+
+    def return_copy(self, loan_id: str) -> Loan:
+        loan = self.get_loan(loan_id)
         if loan.returned:
             raise LoanAlreadyReturnedError(f"Loan {loan_id} was already returned")
 
