@@ -15,6 +15,7 @@ search.
 | `app.py` | FastAPI endpoints, request models, and exception-to-HTTP mapping |
 | `seed_data.py` | 25-book catalogue used to seed the in-memory API store |
 | `demo.py` | Runnable Week 1 walkthrough of checkout, return, and error paths |
+| `api_demo.py` | Runnable Week 2 walkthrough of search ranking and HTTP status codes |
 | `tests/test_library_service.py` | Week 1 unit tests for checkout and return logic |
 | `tests/test_search.py` | Unit tests for search scoring, ordering, and limits |
 | `tests/test_api.py` | API tests using FastAPI's `TestClient` |
@@ -99,4 +100,10 @@ Run the Week 1 demo:
 
 ```bash
 python3 demo.py
+```
+
+Run the Week 2 API demo:
+
+```bash
+python3 api_demo.py
 ```
