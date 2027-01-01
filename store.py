@@ -14,6 +14,9 @@ class BookRepository:
     def transaction(self):
         return self._lock
 
+    def health_check(self) -> bool:
+        return True
+
     def add(self, book: Book) -> Book:
         self._books[book.isbn] = book
         return book
@@ -46,6 +49,9 @@ class LoanRepository:
 
     def transaction(self):
         return self._lock
+
+    def health_check(self) -> bool:
+        return True
 
     def add(self, loan: Loan) -> Loan:
         self._loans[loan.loan_id] = loan

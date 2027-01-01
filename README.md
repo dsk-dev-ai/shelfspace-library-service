@@ -1,11 +1,15 @@
 # ShelfSpace — Library Lending Service, REST API & SQLite Persistence
 
-A layered library lending system built across three milestones:
+[![CI](https://github.com/dsk-dev-ai/shelfspace-library-service/actions/workflows/ci.yml/badge.svg)](https://github.com/dsk-dev-ai/shelfspace-library-service/actions/workflows/ci.yml)
+
+A layered library lending system built across four milestones:
 
 - **Week 1:** domain models, in-memory repositories, and business rules.
 - **Week 2:** FastAPI REST API with relevance-ranked search and API tests.
 - **Week 3:** SQLite persistence, an LRU search cache with invalidation, and
   concurrent checkout safety.
+- **Week 4:** GitHub Actions CI, bulk import with O(1) set deduplication,
+  structured request logging, health checks, and deployment docs.
 
 ## Module layout
 
@@ -21,11 +25,15 @@ A layered library lending system built across three milestones:
 | `demo.py` | Week 1 in-memory walkthrough |
 | `api_demo.py` | Week 2 REST API walkthrough |
 | `sqlite_demo.py` | Week 3 SQLite, cache, and concurrency walkthrough |
+| `week4_demo.py` | Week 4 health, search cache, bulk import, and checkout walkthrough |
+| `DEPLOY.md` | Environment variables, schema setup, production start, CI/test instructions |
+| `.github/workflows/ci.yml` | GitHub Actions workflow running the full test suite on push/PR |
 | `tests/test_library_service.py` | Week 1 unit tests |
 | `tests/test_search.py` | Search scoring and ranking unit tests |
 | `tests/test_cache.py` | LRU eviction and cache statistics unit tests |
 | `tests/test_api.py` | API tests with FastAPI `TestClient` |
 | `tests/test_sqlite_integration.py` | Real temporary SQLite file integration, cache-counting, and race tests |
+| `tests/test_week4.py` | Bulk import dedup/performance, health, and structured logging tests |
 
 Repositories keep storage dumb; business rules live in `LibraryService`. The
 API translates HTTP payloads to service calls and maps domain exceptions to
@@ -113,6 +121,34 @@ Interactive docs: `http://127.0.0.1:8000/docs`
 | `POST` | `/return/{loan_id}` | Return a loan and free its copy | `404` unknown loan, `409` already returned |
 | `GET` | `/loans/{loan_id}` | Fetch a loan by ID | `404` unknown loan |
 | `GET` | `/stats` | Search cache hit/miss/invalidation counters | — |
+| `GET` | `/health` | Database connectivity and cache size | `503` database unreachable |
+| `POST` | `/books/import` | Bulk-add books with ISBN deduplication | `422` invalid payload |
+
+Bulk import example (also accepts `{"books": [...]}`):
+
+```bash
+curl -X POST "http://127.0.0.1:8000/books/import" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {"title": "Bulk Book 0", "author": "Author 0", "isbn": "9990000000000"},
+    {"title": "Duplicate", "author": "Author 0", "isbn": "9990000000000"}
+  ]'
+```
+
+Response: `{"added": 1, "skipped": 1, "total": 2}`. Existing ISBNs and
+duplicates within the same payload are skipped using a `set` of seen ISBNs, and
+the entire import runs in one transaction.
+
+Week 4 additions:
+
+- **Structured logging:** middleware logs one JSON line per request with
+  `event`, `method`, `path`, `status_code`, and `duration_ms`.
+- **Health check:** `GET /health` runs a `SELECT 1` against SQLite (or reports
+  memory storage healthy) and includes current search cache size.
+- **CI:** GitHub Actions installs pinned dependencies and runs the full suite
+  on every push and pull request.
+- **Deployment:** see [DEPLOY.md](DEPLOY.md) for env vars, schema setup,
+  production start, and fresh-clone test steps.
 
 Example requests:
 
@@ -160,8 +196,9 @@ Test totals:
 - Week 1 domain tests: 10
 - Search tests: 6
 - SQLite integration, concurrency, and backend-switch tests: 7
+- Week 4 import, health, and logging tests: 6
 
-Total: **40 tests**, all passing with no warnings.
+Total: **46 tests**, all passing with no warnings.
 
 ## Run the demos
 
@@ -169,4 +206,5 @@ Total: **40 tests**, all passing with no warnings.
 python3 demo.py
 python3 api_demo.py
 python3 sqlite_demo.py
+python3 week4_demo.py
 ```

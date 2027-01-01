@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+import logging
+import time
+
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from library_service import (
     LibraryService,
@@ -14,10 +18,27 @@ from library_service import (
 from models import Book, Loan
 from seed_data import build_library
 
+logger = logging.getLogger("shelfspace.api")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(stream_handler)
+
 
 class CheckoutRequest(BaseModel):
     isbn: str
     borrower_name: str
+
+
+class BookImportItem(BaseModel):
+    title: str = Field(min_length=1)
+    author: str = Field(min_length=1)
+    isbn: str = Field(min_length=1)
+
+
+class ImportBooksRequest(BaseModel):
+    books: list[BookImportItem]
 
 
 def book_to_dict(book: Book) -> dict:
@@ -44,7 +65,25 @@ def loan_to_dict(loan: Loan) -> dict:
 
 def create_app(service: LibraryService | None = None) -> FastAPI:
     library = service if service is not None else build_library()
-    app = FastAPI(title="ShelfSpace API", version="3.0.0")
+    app = FastAPI(title="ShelfSpace API", version="4.0.0")
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next):
+        started = time.perf_counter()
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        logger.info(
+            json.dumps(
+                {
+                    "event": "http_request",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": response.status_code,
+                    "duration_ms": duration_ms,
+                }
+            )
+        )
+        return response
 
     @app.exception_handler(NoCopyAvailableError)
     async def no_copy_handler(
@@ -72,12 +111,26 @@ def create_app(service: LibraryService | None = None) -> FastAPI:
             "endpoints": [
                 "GET /books",
                 "GET /books/search?q=...",
+                "POST /books/import",
                 "POST /checkout",
                 "POST /return/{loan_id}",
                 "GET /loans/{loan_id}",
                 "GET /stats",
+                "GET /health",
             ],
         }
+
+    @app.get("/health")
+    def health():
+        healthy = library.storage_healthy()
+        payload = {
+            "status": "healthy" if healthy else "unhealthy",
+            "database": "ok" if healthy else "unreachable",
+            "cache_size": library.cache_stats()["size"],
+        }
+        if not healthy:
+            return JSONResponse(status_code=503, content=payload)
+        return payload
 
     @app.get("/stats")
     def stats() -> dict:
@@ -110,6 +163,21 @@ def create_app(service: LibraryService | None = None) -> FastAPI:
             }
             for book in books
         ]
+
+    @app.post("/books/import")
+    def import_books(
+        payload: list[BookImportItem] | ImportBooksRequest,
+    ) -> dict:
+        items = (
+            payload.books
+            if isinstance(payload, ImportBooksRequest)
+            else payload
+        )
+        books = [
+            Book(title=item.title, author=item.author, isbn=item.isbn)
+            for item in items
+        ]
+        return library.import_books(books)
 
     @app.post("/checkout", status_code=201)
     def checkout(payload: CheckoutRequest) -> dict:

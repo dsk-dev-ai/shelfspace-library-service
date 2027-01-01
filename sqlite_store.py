@@ -188,6 +188,14 @@ class SqliteBookRepository:
     def transaction(self):
         return self._db.transaction()
 
+    def health_check(self) -> bool:
+        try:
+            with self._db.connection() as connection:
+                connection.execute("SELECT 1").fetchone()
+        except sqlite3.Error:
+            return False
+        return True
+
     @staticmethod
     def _copy_from_row(row: sqlite3.Row) -> Copy:
         book = Book(
@@ -268,6 +276,14 @@ class SqliteLoanRepository:
 
     def transaction(self):
         return self._db.transaction()
+
+    def health_check(self) -> bool:
+        try:
+            with self._db.connection() as connection:
+                connection.execute("SELECT 1").fetchone()
+        except sqlite3.Error:
+            return False
+        return True
 
     @staticmethod
     def _loan_from_row(row: sqlite3.Row) -> Loan:

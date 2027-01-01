@@ -114,6 +114,29 @@ class LibraryService:
     def cache_stats(self) -> dict[str, int]:
         return self._search_cache.stats()
 
+    def storage_healthy(self) -> bool:
+        return self._books.health_check()
+
+    def import_books(self, books: list[Book]) -> dict[str, int]:
+        candidates = list(books)
+        added = 0
+        skipped = 0
+        with self._books.transaction():
+            seen_isbns = {book.isbn.strip() for book in self._books.list()}
+            for book in candidates:
+                isbn = book.isbn.strip()
+                if not isbn or isbn in seen_isbns:
+                    skipped += 1
+                    continue
+                seen_isbns.add(isbn)
+                self._books.add(
+                    Book(title=book.title, author=book.author, isbn=isbn)
+                )
+                added += 1
+        if added:
+            self._invalidate_search_cache()
+        return {"added": added, "skipped": skipped, "total": len(candidates)}
+
     def return_copy(self, loan_id: str) -> Loan:
         with self._books.transaction():
             loan = self.get_loan(loan_id)
