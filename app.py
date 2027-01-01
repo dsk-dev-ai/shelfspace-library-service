@@ -12,7 +12,7 @@ from library_service import (
     score_book,
 )
 from models import Book, Loan
-from seed_data import seed_library
+from seed_data import build_library
 
 
 class CheckoutRequest(BaseModel):
@@ -43,8 +43,8 @@ def loan_to_dict(loan: Loan) -> dict:
 
 
 def create_app(service: LibraryService | None = None) -> FastAPI:
-    library = service or seed_library()
-    app = FastAPI(title="ShelfSpace API", version="2.0.0")
+    library = service if service is not None else build_library()
+    app = FastAPI(title="ShelfSpace API", version="3.0.0")
 
     @app.exception_handler(NoCopyAvailableError)
     async def no_copy_handler(
@@ -75,8 +75,13 @@ def create_app(service: LibraryService | None = None) -> FastAPI:
                 "POST /checkout",
                 "POST /return/{loan_id}",
                 "GET /loans/{loan_id}",
+                "GET /stats",
             ],
         }
+
+    @app.get("/stats")
+    def stats() -> dict:
+        return {"cache": library.cache_stats()}
 
     @app.get("/books")
     def list_books(

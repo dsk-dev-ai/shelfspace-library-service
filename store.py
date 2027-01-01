@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from models import Book, Copy, Loan
 
 
@@ -7,6 +9,10 @@ class BookRepository:
     def __init__(self) -> None:
         self._books: dict[str, Book] = {}
         self._copies: dict[str, Copy] = {}
+        self._lock = threading.RLock()
+
+    def transaction(self):
+        return self._lock
 
     def add(self, book: Book) -> Book:
         self._books[book.isbn] = book
@@ -22,6 +28,10 @@ class BookRepository:
         self._copies[copy.copy_id] = copy
         return copy
 
+    def update_copy(self, copy: Copy) -> Copy:
+        self._copies[copy.copy_id] = copy
+        return copy
+
     def get_copy(self, copy_id: str) -> Copy | None:
         return self._copies.get(copy_id)
 
@@ -32,8 +42,16 @@ class BookRepository:
 class LoanRepository:
     def __init__(self) -> None:
         self._loans: dict[str, Loan] = {}
+        self._lock = threading.RLock()
+
+    def transaction(self):
+        return self._lock
 
     def add(self, loan: Loan) -> Loan:
+        self._loans[loan.loan_id] = loan
+        return loan
+
+    def update_loan(self, loan: Loan) -> Loan:
         self._loans[loan.loan_id] = loan
         return loan
 

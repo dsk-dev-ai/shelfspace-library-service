@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import os
+
 from library_service import LibraryService
 from models import Book, Copy
+from sqlite_store import (
+    SqliteBookRepository,
+    SqliteDatabase,
+    SqliteLoanRepository,
+)
 from store import BookRepository, LoanRepository
 
 SEED_BOOKS: list[tuple[Book, int]] = [
@@ -61,14 +68,35 @@ SEED_BOOKS: list[tuple[Book, int]] = [
 ]
 
 
+def populate_library(books, loans) -> LibraryService:
+    if not books.list():
+        copy_number = 1
+        for book, copy_count in SEED_BOOKS:
+            books.add(book)
+            for _ in range(copy_count):
+                books.add_copy(Copy(copy_id=f"C-{copy_number:03d}", book=book))
+                copy_number += 1
+    return LibraryService(books, loans)
+
+
 def seed_library() -> LibraryService:
-    books = BookRepository()
-    copy_number = 1
-    for book, copy_count in SEED_BOOKS:
-        books.add(book)
-        for _ in range(copy_count):
-            books.add_copy(
-                Copy(copy_id=f"C-{copy_number:03d}", book=book)
-            )
-            copy_number += 1
-    return LibraryService(books, LoanRepository())
+    return populate_library(BookRepository(), LoanRepository())
+
+
+def build_library(
+    storage: str | None = None,
+    db_path: str | None = None,
+) -> LibraryService:
+    backend = (storage or os.getenv("SHELFSPACE_STORAGE", "sqlite")).lower()
+    if backend == "memory":
+        return populate_library(BookRepository(), LoanRepository())
+    if backend == "sqlite":
+        path = db_path or os.getenv("SHELFSPACE_DB", "shelfspace.db")
+        database = SqliteDatabase(path)
+        return populate_library(
+            SqliteBookRepository(database),
+            SqliteLoanRepository(database),
+        )
+    raise ValueError(
+        f"Unknown storage backend {backend!r}; use 'memory' or 'sqlite'"
+    )

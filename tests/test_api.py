@@ -161,3 +161,24 @@ def test_search_limited_to_top_ten(client: TestClient) -> None:
 def test_search_requires_query(client: TestClient) -> None:
     assert client.get("/books/search").status_code == 422
     assert client.get("/books/search", params={"q": ""}).status_code == 422
+
+
+def test_stats_reports_cache_hits_and_misses(client: TestClient) -> None:
+    client.get("/books/search", params={"q": "python"})
+    client.get("/books/search", params={"q": "python"})
+
+    stats = client.get("/stats").json()["cache"]
+    assert stats["hits"] == 1
+    assert stats["misses"] == 1
+    assert stats["size"] == 1
+
+
+def test_stats_cache_invalidated_by_checkout(client: TestClient) -> None:
+    client.get("/books/search", params={"q": "python"})
+    client.post(
+        "/checkout",
+        json={"isbn": CLEAN_CODE_ISBN, "borrower_name": "Darshan"},
+    )
+    stats = client.get("/stats").json()["cache"]
+    assert stats["invalidations"] == 1
+    assert stats["size"] == 0

@@ -1,42 +1,96 @@
-# ShelfSpace — Library Lending Service & REST API
+# ShelfSpace — Library Lending Service, REST API & SQLite Persistence
 
-A small library lending system built in layers: domain models, in-memory
-repositories, business rules, and a FastAPI HTTP layer. Week 1 implemented the
-domain model and service; Week 2 exposes it as a REST API with relevance-ranked
-search.
+A layered library lending system built across three milestones:
+
+- **Week 1:** domain models, in-memory repositories, and business rules.
+- **Week 2:** FastAPI REST API with relevance-ranked search and API tests.
+- **Week 3:** SQLite persistence, an LRU search cache with invalidation, and
+  concurrent checkout safety.
 
 ## Module layout
 
 | File | Responsibility |
 | --- | --- |
 | `models.py` | Dataclasses `Book`, `Copy`, and `Loan` |
-| `store.py` | Dict-backed `BookRepository` and `LoanRepository` |
-| `library_service.py` | `LibraryService` business rules, search scoring, and domain errors |
-| `app.py` | FastAPI endpoints, request models, and exception-to-HTTP mapping |
-| `seed_data.py` | 25-book catalogue used to seed the in-memory API store |
-| `demo.py` | Runnable Week 1 walkthrough of checkout, return, and error paths |
-| `api_demo.py` | Runnable Week 2 walkthrough of search ranking and HTTP status codes |
-| `tests/test_library_service.py` | Week 1 unit tests for checkout and return logic |
-| `tests/test_search.py` | Unit tests for search scoring, ordering, and limits |
-| `tests/test_api.py` | API tests using FastAPI's `TestClient` |
+| `store.py` | In-memory `BookRepository` and `LoanRepository` |
+| `sqlite_store.py` | SQLite schema, `SqliteDatabase`, and SQLite repositories |
+| `cache.py` | Hand-written `LRUCache` using `OrderedDict` |
+| `library_service.py` | `LibraryService` rules, search scoring, cache, transactions |
+| `app.py` | FastAPI endpoints, request models, exception handlers |
+| `seed_data.py` | 25-book catalogue and `build_library()` storage selector |
+| `demo.py` | Week 1 in-memory walkthrough |
+| `api_demo.py` | Week 2 REST API walkthrough |
+| `sqlite_demo.py` | Week 3 SQLite, cache, and concurrency walkthrough |
+| `tests/test_library_service.py` | Week 1 unit tests |
+| `tests/test_search.py` | Search scoring and ranking unit tests |
+| `tests/test_cache.py` | LRU eviction and cache statistics unit tests |
+| `tests/test_api.py` | API tests with FastAPI `TestClient` |
+| `tests/test_sqlite_integration.py` | Real temporary SQLite file integration, cache-counting, and race tests |
 
-Repositories only store and look up objects; all lending and search rules live
-in `LibraryService`. The API layer only translates HTTP payloads to service
-calls and maps domain exceptions to status codes.
+Repositories keep storage dumb; business rules live in `LibraryService`. The
+API translates HTTP payloads to service calls and maps domain exceptions to
+status codes. Switching storage requires no changes to `LibraryService`.
 
-## Domain rules
+## Persistence layer
 
-- `LibraryService.checkout(isbn, borrower_name)` finds an available copy for
-  the ISBN, marks it unavailable, and creates a loan due 14 days later.
-  Raises `NoCopyAvailableError` when no copy is free.
-- `LibraryService.return_copy(loan_id)` marks the loan returned and frees the
-  copy. Raises `LoanNotFoundError` for an unknown loan ID and
-  `LoanAlreadyReturnedError` when a loan is returned twice.
-- `LibraryService.search_books(query)` scores every book case-insensitively:
-  `+10` exact title match, `+5` title contains query, `+3` author contains
-  query. Results are sorted by score descending and capped at the top 10.
-- `LibraryService.list_overdue(today)` returns unreturned loans whose due date
-  is before `today`.
+`sqlite_store.py` creates this schema at startup:
+
+- `books (isbn PK, title, author)`
+- `copies (copy_id PK, isbn FK -> books, is_available CHECK 0/1)`
+- `loans (loan_id PK, copy_id FK -> copies, borrower_name, due_date, returned CHECK 0/1)`
+- unique partial index `idx_one_active_loan_per_copy` on `loans(copy_id) WHERE returned = 0`
+
+`SqliteBookRepository` and `SqliteLoanRepository` implement the same methods as
+the in-memory repositories (`add`, `get`, `list`, `add_copy`, `update_copy`,
+`get_copy`, `list_copies`, `update_loan`, `transaction`). SQLite connections
+use `PRAGMA foreign_keys = ON` and `PRAGMA busy_timeout = 5000`.
+
+Select the backend with environment variables:
+
+```bash
+# SQLite is the default
+SHELFSPACE_STORAGE=sqlite SHELFSPACE_DB=shelfspace.db uvicorn app:app --reload
+
+# In-memory for fast tests or demos
+SHELFSPACE_STORAGE=memory uvicorn app:app --reload
+```
+
+In Python:
+
+```python
+from seed_data import build_library
+
+service = build_library(storage="sqlite", db_path="library.db")
+```
+
+## Search cache
+
+`LRUCache(max_size)` is a dict plus `collections.OrderedDict`:
+
+- `get()` promotes the key with `move_to_end`.
+- `put()` evicts with `popitem(last=False)` when full.
+- `clear()` invalidates the whole cache on every successful checkout/return.
+- `stats()` reports `hits`, `misses`, `evictions`, `invalidations`, `size`,
+  `max_size`.
+
+`LibraryService.search_books(query)` caches the ranked top-10 result list by
+normalised query string. Repeated identical searches do not hit the repository.
+Scoring stays case-insensitive: `+10` exact title, `+5` title contains query,
+`+3` author contains query, sorted descending.
+
+## Concurrency safeguard
+
+`LibraryService.checkout()` and `return_copy()` run inside the book
+repository's `transaction()` context:
+
+- SQLite executes `BEGIN IMMEDIATE`, so two concurrent checkouts cannot both
+  read the last available copy before either writes.
+- A unique partial index on active loans is a database-level backstop against
+  two active loans for the same copy.
+- The in-memory repository uses a `threading.RLock`.
+
+A race test starts two threads at a barrier against a real SQLite file with one
+copy left and asserts exactly one success and one `NoCopyAvailableError`.
 
 ## REST API
 
@@ -58,6 +112,7 @@ Interactive docs: `http://127.0.0.1:8000/docs`
 | `POST` | `/checkout` | Check out an available copy | `409` no copy available |
 | `POST` | `/return/{loan_id}` | Return a loan and free its copy | `404` unknown loan, `409` already returned |
 | `GET` | `/loans/{loan_id}` | Fetch a loan by ID | `404` unknown loan |
+| `GET` | `/stats` | Search cache hit/miss/invalidation counters | — |
 
 Example requests:
 
@@ -71,18 +126,23 @@ curl -X POST "http://127.0.0.1:8000/checkout" \
 
 curl -X POST "http://127.0.0.1:8000/return/L-0001"
 curl "http://127.0.0.1:8000/loans/L-0001"
+curl "http://127.0.0.1:8000/stats"
 ```
 
-Example ranked search response (abridged):
+Example `/stats` response:
 
 ```json
-[
-  {"isbn": "9780000000001", "title": "Python", "author": "Guido van Rossum", "score": 10, "available_copies": 1},
-  {"isbn": "9781680502404", "title": "Python Testing with pytest", "author": "Brian Okken", "score": 5, "available_copies": 1}
-]
+{
+  "cache": {
+    "hits": 1,
+    "misses": 1,
+    "evictions": 0,
+    "invalidations": 0,
+    "size": 1,
+    "max_size": 128
+  }
+}
 ```
-
-The exact-title match outranks every partial title match.
 
 ## Run the tests
 
@@ -93,17 +153,20 @@ pytest -v
 If `pytest` points at a different Python interpreter than your project
 environment, use `python3 -m pytest -v`.
 
-Week 1 unit tests: 10 · search unit tests: 6 · API tests: 12 · total 28.
-All tests should pass with no warnings.
+Test totals:
 
-Run the Week 1 demo:
+- API tests: 14
+- Cache tests: 3
+- Week 1 domain tests: 10
+- Search tests: 6
+- SQLite integration, concurrency, and backend-switch tests: 7
+
+Total: **40 tests**, all passing with no warnings.
+
+## Run the demos
 
 ```bash
 python3 demo.py
-```
-
-Run the Week 2 API demo:
-
-```bash
 python3 api_demo.py
+python3 sqlite_demo.py
 ```

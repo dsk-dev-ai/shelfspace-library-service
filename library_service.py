@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from cache import LRUCache
 from models import Book, Copy, Loan
 from store import BookRepository, LoanRepository
 
@@ -47,9 +48,13 @@ class LibraryService:
         self,
         book_repository: BookRepository,
         loan_repository: LoanRepository,
+        search_cache: LRUCache | None = None,
     ) -> None:
         self._books = book_repository
         self._loans = loan_repository
+        self._search_cache = (
+            search_cache if search_cache is not None else LRUCache(max_size=128)
+        )
 
     def checkout(
         self,
@@ -57,18 +62,22 @@ class LibraryService:
         borrower_name: str,
         today: date | None = None,
     ) -> Loan:
-        copy = self._find_available_copy(isbn)
-        if copy is None:
-            raise NoCopyAvailableError(f"No available copy for ISBN {isbn}")
+        with self._books.transaction():
+            copy = self._find_available_copy(isbn)
+            if copy is None:
+                raise NoCopyAvailableError(f"No available copy for ISBN {isbn}")
 
-        copy.is_available = False
-        loan = Loan(
-            loan_id=self._next_loan_id(),
-            copy=copy,
-            borrower_name=borrower_name,
-            due_date=(today or date.today()) + timedelta(days=LOAN_PERIOD_DAYS),
-        )
-        return self._loans.add(loan)
+            copy.is_available = False
+            self._books.update_copy(copy)
+            loan = Loan(
+                loan_id=self._next_loan_id(),
+                copy=copy,
+                borrower_name=borrower_name,
+                due_date=(today or date.today()) + timedelta(days=LOAN_PERIOD_DAYS),
+            )
+            added = self._loans.add(loan)
+        self._invalidate_search_cache()
+        return added
 
     def get_loan(self, loan_id: str) -> Loan:
         loan = self._loans.get(loan_id)
@@ -87,21 +96,37 @@ class LibraryService:
         )
 
     def search_books(self, query: str, limit: int = SEARCH_RESULT_LIMIT) -> list[Book]:
+        key = query.strip().casefold()
+        cached = self._search_cache.get(key)
+        if cached is not None:
+            return list(cached)
+
         scored = [
             (score_book(book, query), book)
             for book in self._books.list()
         ]
         matches = [item for item in scored if item[0] > 0]
         matches.sort(key=lambda item: item[0], reverse=True)
-        return [book for _, book in matches[:limit]]
+        results = [book for _, book in matches[:limit]]
+        self._search_cache.put(key, results)
+        return list(results)
+
+    def cache_stats(self) -> dict[str, int]:
+        return self._search_cache.stats()
 
     def return_copy(self, loan_id: str) -> Loan:
-        loan = self.get_loan(loan_id)
-        if loan.returned:
-            raise LoanAlreadyReturnedError(f"Loan {loan_id} was already returned")
+        with self._books.transaction():
+            loan = self.get_loan(loan_id)
+            if loan.returned:
+                raise LoanAlreadyReturnedError(
+                    f"Loan {loan_id} was already returned"
+                )
 
-        loan.returned = True
-        loan.copy.is_available = True
+            loan.returned = True
+            loan.copy.is_available = True
+            self._loans.update_loan(loan)
+            self._books.update_copy(loan.copy)
+        self._invalidate_search_cache()
         return loan
 
     def list_overdue(self, today: date) -> list[Loan]:
@@ -122,3 +147,6 @@ class LibraryService:
         while self._loans.get(f"L-{sequence:04d}") is not None:
             sequence += 1
         return f"L-{sequence:04d}"
+
+    def _invalidate_search_cache(self) -> None:
+        self._search_cache.clear()
